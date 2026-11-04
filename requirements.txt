@@ -1,0 +1,17 @@
+# Full requirements for the server (Python 3.14): CoMGS runs + evaluation (robust models, baselines).
+# Same as requirements.txt, with the pins that differ for Python 3.14 marked.
+numpy==2.5.4            # 3.14: 2.2.6 has no Python 3.14 wheel
+tqdm==4.70.1
+torch==2.14.0
+torchvision==0.29.0
+timm==1.0.29
+pymoo==0.6.2
+lpips==0.1.4
+scikit-image==0.26.0    # 3.14: 0.25.2 has no Python 3.14 wheel
+matplotlib==3.10.9
+pandas==2.3.3
+datasets==5.1.0
+torchattacks==3.5.1
+gdown==5.1.0            # robustbench (GitHub) requires exactly this version
+setuptools<81           # robustbench imports pkg_resources (removed in setuptools 81)
+robustbench @ git+https://github.com/RobustBench/robustbench.git

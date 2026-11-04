@@ -1,0 +1,76 @@
+import torch
+from config import DEVICE
+from objectives import margin_loss
+
+@torch.no_grad()
+def attack_success_rate(target,x,delta,y,batch_size=32):
+
+    wrong = 0 
+    for chunk in range(0,len(x),batch_size):
+        x_adv = (x[chunk : chunk+batch_size] + delta[chunk : chunk+batch_size]).to(DEVICE)
+        yb = y[chunk : chunk+batch_size].to(DEVICE)
+        preds = target(x_adv).argmax(1)
+        wrong += (preds != yb).sum().item()
+
+    return wrong / len(x)
+
+
+@torch.no_grad()
+def front_eval(target,x,Pa,y):
+    """
+    Docstring for front_eval
+    
+    :param traget: Description
+    :param x: Description
+    :param Pa: on cpu
+    :param y: Description
+    """
+
+    Pa = Pa.to(DEVICE)
+    x = x.to(DEVICE)
+
+    predict = target(x + Pa).argmax(1)
+    n_fooled = (predict != y).sum().item()
+    fooled = n_fooled > 0 
+    return n_fooled, fooled
+
+@torch.no_grad()
+def solution_eval(target,x,Pa,y):
+
+    Pa = Pa.to(DEVICE)
+    x = x.to(DEVICE)
+    y = torch.as_tensor(y, device=DEVICE)
+
+    predict = target(x + Pa)
+    n_fooled = (predict.argmax(1) != y)
+    margin = margin_loss(predict,y.repeat(Pa.shape[0]))
+    return n_fooled.cpu(), margin.cpu()
+
+if __name__ == "__main__":
+    from models import load_surrogate, load_target
+    from baseline import BASELINE, run_attack
+    from data import get_imagenet_val, get_test_suit, load_images, build_transform
+    from config import IMAGENET_CACHE, SEED, DATA_SIZE
+
+    from results import load_result, result_path
+    from plotting import load_clean
+
+    surrogate = load_surrogate("resnet50")
+    dataset = get_imagenet_val()
+    indices = get_test_suit(get_imagenet_val, surrogate, IMAGENET_CACHE.format(model="resnet50"), SEED, DATA_SIZE)
+    x, y = load_images(dataset, indices[:8], build_transform(surrogate.transform))
+
+    delta = run_attack(BASELINE["I-FGSM"](surrogate), x, y)
+    target = load_target("densenet121")
+
+    # print("clean error  (DenseNet):", attack_success_rate(target, x, torch.zeros_like(x), y))
+    # print("white-box ASR (Res50):  ", attack_success_rate(surrogate, x, delta, y))
+    # print("transfer ASR (DenseNet):", attack_success_rate(target, x, delta, y))
+
+    rec = load_result(result_path("comgs", "base_N20_gen10_K20_T10","resnet50", "imagenet", 2104))
+    x1 = load_clean(rec["idx"])
+    print("surrogate:", front_eval(surrogate, x1, rec["Pa"], rec["label"]))   # should fool: 8 of 10
+    print("densenet: ", front_eval(target, x1, rec["Pa"], rec["label"])) 
+
+    print(solution_eval(target, x, torch.zeros(1, *x1.shape), y))
+    print("front:", solution_eval(target, x1, rec["Pa"], rec["label"]))
