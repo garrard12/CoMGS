@@ -17,7 +17,7 @@ from results import result_path, save_result, save_trace, save_config
 logger = logging.getLogger(__name__)
 
 # SETTINGS / VARIANT / TAG live in config.py; each settings combo gets its own output folder
-N_IMAGES = 1000
+N_IMAGES = 80
 SURROGATE, DATASET = "resnet50", "imagenet"
 
 

@@ -13,7 +13,7 @@ from pymoo.operators.crossover.sbx import cross_sbx
 
 from mutation import project, agd, h_msge
 from objectives import l2_norm, margin_loss
-from config import POP_SIZE, EPS, MAX_GEN, ETA_SHRINK, SCALES, NEIGHBORS, STEPS, ALPHA, MU, DEVICE,TRACE_IDX
+from config import POP_SIZE, EPS, MAX_GEN, ETA_SHRINK, SCALES, NEIGHBORS, STEPS, ALPHA, MU, DEVICE,TRACE_IDX, KAPPA,ELITE,VARIANT
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +131,38 @@ def crowd(cand, F, n):
     idx = torch.as_tensor(cand, device=F.device)
     return env_select(idx, F[idx], min(n, len(cand)))[0].tolist()
 
+
+def select_cap(P,F,N):
+    """De-overfit Pa survival: f_adv <= -KAPPA counts as fooled enough; keep ELITE most different
+    deep solutions (max-min cosine), fill the rest by rank + crowding on capped margins"""
+
+    f = F.cpu().numpy()
+    L2, f_adv = f[:,0], f[:,1]
+
+    fool_depth = np.flatnonzero(f_adv <= -KAPPA)
+
+    # keep the most differnt pattern on the image
+    keep = []
+    if len(fool_depth):
+        vecs = torch.nn.functional.normalize(P[fool_depth].flatten(1).float(),dim=1)
+        cos = (vecs @ vecs.T).cpu().numpy()
+        chosen = [int(np.argmin(L2[fool_depth]))]
+        while len(chosen) < min(ELITE, len(fool_depth)): # there may not be enough that fooled the model
+            closet = cos[:,chosen].max(axis=1)
+            closet[chosen] = np.inf
+            chosen.append(int(np.argmin(closet)))
+        keep = fool_depth[chosen].tolist()
+
+    F_capped = F.clone()
+    F_capped[:,1] = F_capped[:,1].clamp_min(-KAPPA) # all values below beceme kappa 
+    fooled = np.flatnonzero(f_adv < 0)
+    rest = [i for i in fooled if i not in set(keep)]
+    keep = keep + crowd(rest,F_capped, N - len(keep))
+
+    keep = torch.as_tensor(fill(keep,f,N),device=P.device)
+    return P[keep], F[keep]
+
+
 def select_a(P, F, N, elite=10):
     """
     Pa survival: among solutions that fool the surrogate (f_adv < 0), keep the `elite`
@@ -170,8 +202,12 @@ def comgs(model,x,y, N = POP_SIZE, gen = MAX_GEN, K = NEIGHBORS, T = STEPS, trac
         F_Os, F_Oa = evaluate(model,x,y,Os), evaluate(model,x,y,Oa)
 
         Us, F_Us = torch.cat([Os, Oa]), torch.cat([F_Os, F_Oa])        
-        Ps, Fs = select_s(torch.cat([Ps, Us]), torch.cat([Fs, F_Us]), N)   
-        Pa, Fa = select_a(torch.cat([Pa, Us]), torch.cat([Fa, F_Us]), N)
+        Ps, Fs = select_s(torch.cat([Ps, Us]), torch.cat([Fs, F_Us]), N)
+
+        # make this a map like in models
+        select_pa = select_cap if VARIANT.startswith("FD0") else select_a
+
+        Pa, Fa = select_pa(torch.cat([Pa, Us]), torch.cat([Fa, F_Us]), N)
 
         history_a.append(Fa.cpu()); history_s.append(Fs.cpu())
         if trace:

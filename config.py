@@ -51,7 +51,9 @@ ALPHA = EPS / STEPS
 POP_SIZE = 20
 MAX_GEN = 10
 NEIGHBORS = 20
-VARIANT = "s2qB"    # Change when running different files (s2q = Pa by lowest f_adv; s2qB = 10 elite + crowding)
+KAPPA = 5 # the margin need to fool the model 
+ELITE = 10 # # of Pa slots go to the most mutally different solutions
+VARIANT = "FD0"  #TODO Make a keep for all the differnt variants  #cange when running different files (s2q = Pa by lowest f_adv; s2qB = 10 elite + crowding)
 QUANTIZES = True    # Turn 32 bit to 8 bit this is needed to match L2 on the paper 
 # keys match comgs()'s parameter names so comgs(..., **SETTINGS) works
 SETTINGS = dict(N=POP_SIZE, gen=MAX_GEN, K=NEIGHBORS, T=STEPS)

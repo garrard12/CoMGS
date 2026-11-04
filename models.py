@@ -37,7 +37,7 @@ class SurrogateModel(torch.nn.Module):
     def forward(self,x):
         x = (x - self.mean) / self.std
         return self.model(x)
-        
+
 
 def load_surrogate(name):
     return SurrogateModel(name).eval()
