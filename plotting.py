@@ -6,9 +6,11 @@ import matplotlib.pyplot as plt
 import torch
 import torchvision
 
-from config import EPS, TAG
-from data import get_imagenet_val, load_images, build_transform
+from config import EPS, TAG, DATASET
+from data import DATASETS, load_images, build_transform
 from results import OUTPUT_ROOT, load_result, result_path
+
+_loaded = {}   # data set name -> loaded data set, so load_clean only loads each one once
 
 
 def figure_dir(tag, surrogate, dataset, idx):
@@ -34,10 +36,12 @@ def plot_history(rec, path, title=""):
     plt.close(fig)
 
 
-def load_clean(idx, surrogate="resnet50"):
+def load_clean(idx, surrogate="resnet50", dataset=DATASET):
     """Reload the clean image (3, H, W) with the same preprocessing the attack used."""
+    if dataset not in _loaded:
+        _loaded[dataset] = DATASETS[dataset][0]()
     preset = torchvision.models.get_model_weights(surrogate).DEFAULT.transforms()
-    xs, _ = load_images(get_imagenet_val(), [idx], build_transform(preset))
+    xs, _ = load_images(_loaded[dataset], [idx], build_transform(preset))
     return xs[0]
 
 
@@ -103,10 +107,10 @@ if __name__ == "__main__":
     # Regenerate figures for results saved before figures were automatic:
     #   python plotting.py 2104 23182      (or no arguments = every saved result)
     import sys
-    surrogate, dataset = "resnet50", "imagenet"
+    surrogate, dataset = "resnet50", DATASET
     folder = os.path.dirname(result_path("comgs", TAG, surrogate, dataset, 0))
     ids = sys.argv[1:] or [f[:-3] for f in os.listdir(folder) if f.endswith(".pt")]
     for idx in ids:
         rec = load_result(result_path("comgs", TAG, surrogate, dataset, idx))
-        save_figures(rec, load_clean(rec["idx"], surrogate), figure_dir(TAG, surrogate, dataset, rec["idx"]))
+        save_figures(rec, load_clean(rec["idx"], surrogate, dataset), figure_dir(TAG, surrogate, dataset, rec["idx"]))
         print("saved figures for", idx)

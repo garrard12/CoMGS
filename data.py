@@ -1,16 +1,18 @@
+import csv
 import json
 import logging
 import random
 import os
 
 import torch
+from PIL import Image
 from torchvision.transforms import transforms
 
 from datasets import load_dataset
 from tqdm import tqdm
 
 
-from config import IMAGENET, CUB
+from config import IMAGENET, CUB, NIPS17, IMAGENET_CACHE, CUB_CACHE, NIPS17_CACHE
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,40 @@ def get_cub_val():
     test_split = dataset["test"]
     logger.info("Loaded CUB test split: %d images", len(test_split))
     return test_split
+
+
+class Nips17:
+    """ Load in the Nips data set"""
+    def __init__(self, root):
+        self.root = root
+        with open(os.path.join(root, "images.csv")) as f:
+            self.rows = list(csv.DictReader(f))
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, i):
+        row = self.rows[i]
+        image = Image.open(os.path.join(self.root, "images", row["ImageId"] + ".png"))
+        return {"image": image, "label": int(row["TrueLabel"]) - 1, "id": row["ImageId"]}   # TrueLabel is 1-indexed
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self)))
+
+
+def get_nips17():
+    logger.info("Loading NIPS 2017 dev set (%s)", NIPS17)
+    dataset = Nips17(NIPS17)
+    logger.info("Loaded NIPS 2017 dev set: %d images", len(dataset))
+    return dataset
+
+
+# data set name -> (loader, test suite cache)
+DATASETS = {
+    "imagenet": (get_imagenet_val, IMAGENET_CACHE),
+    "cub": (get_cub_val, CUB_CACHE),
+    "nips17": (get_nips17, NIPS17_CACHE),
+}
 
 
 def get_test_suit(dataset_loader, model, cache_path, seed, sample_size):
@@ -80,7 +116,7 @@ def get_test_suit(dataset_loader, model, cache_path, seed, sample_size):
     )
 
     random.seed(seed)
-    test_val = random.sample(correct_indices, sample_size)
+    test_val = random.sample(correct_indices, min(sample_size, len(correct_indices)))  
 
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     with open(cache_path, "w") as f:

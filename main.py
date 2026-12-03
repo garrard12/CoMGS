@@ -1,17 +1,12 @@
 import logging
 import time
 
-from config import IMAGENET_CACHE, CUB_CACHE, SEED, DATA_SIZE, SURROGATE_MODELS, ACTIVE_DATASETS
-from data import (get_cub_val, get_imagenet_val, get_test_suit)
+from config import SEED, DATA_SIZE, SURROGATE_MODELS, ACTIVE_DATASETS
+from data import DATASETS, get_test_suit
 from logging_config import setup_logging
 from models import load_surrogate
 
 logger = logging.getLogger(__name__)
-
-ALL_DATASET = {
-    "imagenet": (get_imagenet_val, IMAGENET_CACHE),
-    "cub": (get_cub_val, CUB_CACHE),
-}
 
 
 def run_experment(model, model_name):
@@ -19,7 +14,7 @@ def run_experment(model, model_name):
     # Load in the want data set
     test_data = {}
     for data_name in ACTIVE_DATASETS:
-        data_loader, cache = ALL_DATASET[data_name]
+        data_loader, cache = DATASETS[data_name]
         start = time.perf_counter()
         test_data[data_name] = get_test_suit(
             data_loader, model, cache.format(model=model_name), SEED, DATA_SIZE

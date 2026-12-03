@@ -1,24 +1,62 @@
 import logging
+import os
 
 import torch
 import torchvision
 from robustbench.utils import load_model
 
-from config import DEVICE, ROBUST_CACHE
+import timm
+
+from config import DEVICE, ROBUST_CACHE, DATASET, CUB_MODEL_DIR, CUB_NUM_CLASSES
 logger = logging.getLogger(__name__)
+
+
+class TimmModel(torch.nn.Module):
+
+    def __init__(self, name, dataset=DATASET):
+        super().__init__()
+
+        self.name = name
+        if dataset == "cub":
+            # CUB-trained weights from train_cub.py: 200-way head; EVA-02 was fine-tuned at 224
+            path = os.path.join(CUB_MODEL_DIR, name.split(".")[0] + ".pt")
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"No CUB-trained weights for {name} at {path} (train it with train_cub.py)")
+            kw = dict(img_size=224) if "eva" in name else {}
+            model = timm.create_model(name, pretrained=False, num_classes=CUB_NUM_CLASSES, **kw)
+            model.load_state_dict(torch.load(path, map_location="cpu"))
+        else:
+            model = timm.create_model(name, pretrained=True)
+        self.model = model.to(DEVICE).eval()
+        con_fig = timm.data.resolve_data_config({}, model=self.model)   # same mean/std as training (checked)
+
+        self.mean = torch.tensor(con_fig["mean"],device=DEVICE).view(1,3,1,1)
+        self.std = torch.tensor(con_fig["std"],device=DEVICE).view(1,3,1,1)
+
+    def forward(self,x):
+        return self.model((x - self.mean) / self.std)
 
 
 class SurrogateModel(torch.nn.Module):
     """Wraps a torchvision classifier with its matching preprocessing and a predict(."""
 
-    def __init__(self, name):
+    def __init__(self, name, dataset=DATASET):
         super().__init__()
         self.name = name
-        logger.info("Loading surrogate model %s on %s", name, DEVICE)
+        logger.info("Loading surrogate model %s (%s weights) on %s", name, dataset, DEVICE)
         weights = torchvision.models.get_model_weights(name).DEFAULT
-        self.transform = weights.transforms()
-        self.model = torchvision.models.get_model(name, weights=weights).to(DEVICE).eval()
-        
+        self.transform = weights.transforms()   # same resize/crop/normalization for CUB models
+        if dataset == "cub":
+            # Paper: models trained on the CUB train split, 200-way head
+            path = os.path.join(CUB_MODEL_DIR, f"{name}.pt")
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"No CUB-trained weights for {name} at {path} (train it with train_cub.py)")
+            model = torchvision.models.get_model(name, num_classes=CUB_NUM_CLASSES)
+            model.load_state_dict(torch.load(path, map_location="cpu"))
+        else:
+            model = torchvision.models.get_model(name, weights=weights)
+        self.model = model.to(DEVICE).eval()
+
         self.mean = torch.tensor(self.transform.mean, device=DEVICE).view(1, 3, 1, 1)
         self.std = torch.tensor(self.transform.std, device=DEVICE).view(1, 3, 1, 1)
         logger.info("Loaded surrogate model %s", name)
@@ -30,7 +68,7 @@ class SurrogateModel(torch.nn.Module):
         
         :param image: A single image 
         """
-        x = self.transform(image).unsqueeze(0).to(DEVICE)
+        x = self.transform(image.convert("RGB")).unsqueeze(0).to(DEVICE)   # some CUB images are grayscale
         logits = self.model(x)
         return logits.argmax(dim=1).item() 
     
@@ -38,9 +76,26 @@ class SurrogateModel(torch.nn.Module):
         x = (x - self.mean) / self.std
         return self.model(x)
 
+class Ensemble(torch.nn.Module):
 
-def load_surrogate(name):
-    return SurrogateModel(name).eval()
+    def __init__(self,models):
+        super().__init__()
+        self.models = torch.nn.ModuleList(models)   
+        self.name = "+".join(i.name for i in models)
+        self.eval()   # start in eval mode like the models inside; otherwise torchattacks restores "train" and BatchNorm breaks
+
+    def forward(self, x):
+        """
+        averaging the logist makes it seem like only doing one model to everything else
+
+        return shape (N,1000)
+        """
+        return torch.stack([m(x) for m in self.models]).mean(0)
+
+
+def load_surrogate(name, dataset=DATASET):
+    """ImageNet weights by default; CUB-trained weights when dataset == "cub" (e.g. COMGS_DATASET=cub)."""
+    return SurrogateModel(name, dataset).eval()
 
 
 def load_robust(name, model_dir=ROBUST_CACHE):
@@ -54,18 +109,28 @@ def load_robust(name, model_dir=ROBUST_CACHE):
 
 
 TARGET = {
+    #CNN
     "mobilenet_v2": lambda: load_surrogate("mobilenet_v2"),
     "resnet50": lambda: load_surrogate("resnet50"),
     "densenet121": lambda: load_surrogate("densenet121"),
     "resnext50_32x4d": lambda: load_surrogate("resnext50_32x4d"),
     "regnet_x_400mf": lambda: load_surrogate("regnet_x_400mf"),
+
     # ViTs
     "vit_b_16": lambda: load_surrogate("vit_b_16"),
     "swin_t": lambda: load_surrogate("swin_t"),
-    # "deit_s":          
-    # # MLPs
-    # "mixer_b":         
-    # "resmlp":
+    "swin_tiny": lambda: TimmModel("swin_tiny_patch4_window7_224.ms_in1k"),
+    "deit_s":    lambda: TimmModel("deit3_small_patch16_224.fb_in1k"),
+        
+    # MLPs
+    "mixer_b16": lambda: TimmModel("mixer_b16_224.goog_in21k_ft_in1k"),
+    "resmlp_12": lambda: TimmModel("resmlp_12_224.fb_in1k"),
+
+    # EVA-02 (CUB targets; fine-tuned at 224 by train_cub.py)
+    "eva02_t": lambda: TimmModel("eva02_tiny_patch14_336.mim_in22k_ft_in1k"),
+    "eva02_s": lambda: TimmModel("eva02_small_patch14_336.mim_in22k_ft_in1k"),
+    "eva02_b": lambda: TimmModel("eva02_base_patch14_448.mim_in22k_ft_in22k_in1k"),
+    "eva02_l": lambda: TimmModel("eva02_large_patch14_448.mim_m38m_ft_in22k_in1k"),
     
     # Robust models 
     "Salman2020Do_R50": lambda: load_robust("Salman2020Do_R50"),

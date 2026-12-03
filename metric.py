@@ -1,6 +1,11 @@
 import torch
+import lpips
+from skimage.metrics import structural_similarity
 from config import DEVICE
 from objectives import margin_loss
+
+
+_lpips = None 
 
 @torch.no_grad()
 def attack_success_rate(target,x,delta,y,batch_size=32):
@@ -13,6 +18,31 @@ def attack_success_rate(target,x,delta,y,batch_size=32):
         wrong += (preds != yb).sum().item()
 
     return wrong / len(x)
+
+def _lpips_model():
+    global _lpips
+    if _lpips is None:
+        _lpips = lpips.LPIPS(net="alex", verbose=False).to(DEVICE).eval()
+    return _lpips
+
+@torch.no_grad()
+def visibility(x,deltas):
+    x = x.float().to(DEVICE)
+    x_adv = (x + deltas.float().to(DEVICE)).clamp(0, 1)
+    d = x_adv - x
+
+    lp = _lpips_model()(x_adv, x.expand_as(x_adv), normalize=True).flatten()
+    mse = d.pow(2).flatten(1).mean(1).clamp_min(1e-12)
+
+    x_np = x.permute(1, 2, 0).cpu().numpy()
+    ssim = [structural_similarity(x_np, a.permute(1, 2, 0).cpu().numpy(), channel_axis=2, data_range=1.0)
+            for a in x_adv]
+
+    return {"L2": d.flatten(1).norm(dim=1).tolist(),
+            "Linf255": (d.flatten(1).abs().max(1).values * 255).tolist(),
+            "LPIPS": lp.tolist(),
+            "SSIM": ssim,
+            "PSNR": (10 * torch.log10(1 / mse)).tolist()}
 
 
 @torch.no_grad()
@@ -41,7 +71,7 @@ def solution_eval(target,x,Pa,y):
     x = x.to(DEVICE)
     y = torch.as_tensor(y, device=DEVICE)
 
-    predict = target(x + Pa)
+    predict = target((x + Pa).clamp(0, 1)) 
     n_fooled = (predict.argmax(1) != y)
     margin = margin_loss(predict,y.repeat(Pa.shape[0]))
     return n_fooled.cpu(), margin.cpu()

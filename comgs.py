@@ -12,8 +12,10 @@ from pymoo.operators.crossover.sbx import cross_sbx
 
 
 from mutation import project, agd, h_msge
+from models import Ensemble
 from objectives import l2_norm, margin_loss
-from config import POP_SIZE, EPS, MAX_GEN, ETA_SHRINK, SCALES, NEIGHBORS, STEPS, ALPHA, MU, DEVICE,TRACE_IDX, KAPPA,ELITE,VARIANT
+from config import (POP_SIZE, EPS, MAX_GEN, ETA_SHRINK, SCALES, NEIGHBORS, STEPS, ALPHA, 
+                    MU, DEVICE,TRACE_IDX, KAPPA,ELITE,SPEC,MAX_EN_SIZE)
 
 logger = logging.getLogger(__name__)
 
@@ -176,8 +178,19 @@ def select_a(P, F, N, elite=10):
     keep = torch.as_tensor(fill(keep, f, N), device=P.device)
     return P[keep], F[keep]
 
-def comgs(model,x,y, N = POP_SIZE, gen = MAX_GEN, K = NEIGHBORS, T = STEPS, trace = False ):
+# Pa selection choices 
+SELECT_A = {"s2q": select_a_s2q, "s2qB": select_a, "cap": select_cap}
+
+def pick_model(x,y,Ps,Pa,pool):
+    k = np.random.randint(1,MAX_EN_SIZE + 1)
+    pick = np.random.choice(len(pool), k, replace=False)
+    model = Ensemble([pool[j] for j in pick])
+    return model ,evaluate(model, x, y, Ps), evaluate(model, x, y, Pa)
+
+def comgs(model,x,y, N = POP_SIZE, gen = MAX_GEN, K = NEIGHBORS, T = STEPS, trace = False, pool = False):
     
+    base = model 
+
     Ps = init_population(x,N ,EPS)
     Pa = init_population(x,N,EPS)
 
@@ -189,8 +202,15 @@ def comgs(model,x,y, N = POP_SIZE, gen = MAX_GEN, K = NEIGHBORS, T = STEPS, trac
     if trace:
         snapshots.append({"gen": 0, "Pa": Pa.half().cpu(), "Ps": Ps.half().cpu()})
 
+    # which selection Pa should be Pick This was not defined in the paper 
+    # this one thing that was test on differnt ones
+    select_pa = SELECT_A[SPEC["select"]]
 
     for i in range(gen):
+
+        if pool:
+           model, Fs, Fa = pick_model(x,y,Ps,Pa,pool)
+
         Ms = Ps[tournament(Fs,N)]
         Ma = Pa[tournament(Fa,N)]
 
@@ -203,16 +223,16 @@ def comgs(model,x,y, N = POP_SIZE, gen = MAX_GEN, K = NEIGHBORS, T = STEPS, trac
 
         Us, F_Us = torch.cat([Os, Oa]), torch.cat([F_Os, F_Oa])        
         Ps, Fs = select_s(torch.cat([Ps, Us]), torch.cat([Fs, F_Us]), N)
-
-        # make this a map like in models
-        select_pa = select_cap if VARIANT.startswith("FD0") else select_a
-
         Pa, Fa = select_pa(torch.cat([Pa, Us]), torch.cat([Fa, F_Us]), N)
 
         history_a.append(Fa.cpu()); history_s.append(Fs.cpu())
         if trace:
             snapshots.append({"gen": i + 1 , "Pa": Pa.half().cpu(), "Ps": Ps.half().cpu()})
 
+
+    if pool:
+        Fs, Fa = evaluate(base, x, y, Ps), evaluate(base, x, y, Pa)
+        
     return {"Pa": Pa, "Fa": Fa, "Ps": Ps, "Fs": Fs,
             "history_a": history_a, "history_s": history_s,
             "snapshots": snapshots}

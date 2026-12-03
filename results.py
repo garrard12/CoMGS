@@ -33,6 +33,7 @@ def save_result(path, out, meta):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     torch.save({
         "Pa": out["Pa"].half().cpu(),
+        "Ps": out["Ps"].half().cpu(),
         "Fa": out["Fa"].cpu(),
         "Fs": out["Fs"].cpu(),
         "history_a": out["history_a"],
@@ -54,17 +55,22 @@ def load_result(path):
     return rec
 
 
-def save_config(cfg, tag):
-    """outputs/comgs/<tag>/config.json, next to that run's results."""
+def dataset_suffix(dataset):
+    """'' for imagenet (keeps the older file names), '_<dataset>' otherwise so data sets don't overwrite each other."""
+    return "" if dataset == "imagenet" else f"_{dataset}"
+
+
+def save_config(cfg, tag, dataset):
+    """outputs/comgs/<tag>/config[_<dataset>].json, next to that run's results."""
     folder = os.path.join(OUTPUT_ROOT, "comgs", tag)
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "config.json"), "w") as f:
+    with open(os.path.join(folder, f"config{dataset_suffix(dataset)}.json"), "w") as f:
         json.dump(cfg, f, indent=2)
 
 
-def save_eval(df, tag):
-    """outputs/eval/<tag>.csv, one summary per run so runs can be compared."""
+def save_eval(df, tag, dataset):
+    """outputs/eval/<tag>[_<dataset>].csv, one summary per run so runs can be compared."""
     folder = os.path.join(OUTPUT_ROOT, "eval")
     os.makedirs(folder, exist_ok=True)
-    df.to_csv(os.path.join(folder, f"{tag}.csv"), index=False)
+    df.to_csv(os.path.join(folder, f"{tag}{dataset_suffix(dataset)}.csv"), index=False)
        
