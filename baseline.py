@@ -8,7 +8,9 @@ import torchvision.transforms.functional as TF
 from config import EPS, ALPHA , STEPS, DEVICE
 
 DECAY = 1.0 #MI-FSGM 
-BSR_COPIES = 20 #transformed copies per steps  
+BSR_COPIES = 20 #transformed copies per steps
+DI_PROB, DI_OUT = 0.5, 246   # DI (Xie 2019): p=0.5, resize to [224, 246), pad to 246, resize back
+TI_LEN, TI_NSIG = 7, 3       # TI (Dong 2019): 7x7 Gaussian
 
 
 
@@ -35,10 +37,28 @@ def bsr(x,blocks=3,angle=24):
         rows.append(torch.cat(parts, dim=dims[1]))
     return torch.cat(rows, dim=dims[0])
 
-class BSRMIFGSM:
-    def __init__(self, model, eps=EPS, alpha=ALPHA, steps=STEPS, decay=DECAY, copies=BSR_COPIES):
-        self.model, self.eps, self.alpha, self.steps = model, eps, alpha, steps
-        self.decay, self.copies = decay, copies
+def di(x, p=DI_PROB, out=DI_OUT):
+    if random.random() >= p:
+        return x
+    h = x.shape[-1]
+    r = random.randint(h, out - 1)
+    x = F.interpolate(x, size=(r, r), mode="nearest")
+    top, left = random.randint(0, out - r), random.randint(0, out - r)
+    x = F.pad(x, (left, out - r - left, top, out - r - top))
+    return F.interpolate(x, size=(h, h), mode="bilinear", align_corners=False)  # resize back (torchattacks does not)
+
+def ti_kernel(k=TI_LEN, nsig=TI_NSIG):
+    ax = torch.linspace(-nsig, nsig, k)
+    g = torch.exp(-ax ** 2 / 2)
+    g2 = torch.outer(g, g)
+    return (g2 / g2.sum()).expand(3, 1, k, k).contiguous().to(DEVICE)
+
+class TransformMIFGSM:
+    # BSR: transform=bsr, copies=20.   DI-TI: transform=di, copies=1, ti=True
+    def __init__(self, model, transform, copies=1, ti=False, eps=EPS, alpha=ALPHA, steps=STEPS, decay=DECAY):
+        self.model, self.transform, self.copies = model, transform, copies
+        self.eps, self.alpha, self.steps, self.decay = eps, alpha, steps, decay
+        self.kernel = ti_kernel() if ti else None
 
     def __call__(self, x, y):
         self.model.eval()   # BatchNorm must use its stored statistics during the attack
@@ -46,15 +66,17 @@ class BSRMIFGSM:
         d = torch.zeros_like(x)
         momentum = torch.zeros_like(x)
 
-        for _ in range(self.steps): # MI-FGSM loop 
+        for _ in range(self.steps): # MI-FGSM loop
             grad = torch.zeros_like(x)
 
-            for _ in range(self.copies): # make BSR _copies 
+            for _ in range(self.copies): # transformed copies
                 dd = d.clone().requires_grad_(True)
-                loss = F.cross_entropy(self.model(bsr(x + dd)), y)
+                loss = F.cross_entropy(self.model(self.transform(x + dd)), y)
                 grad += torch.autograd.grad(loss, dd)[0]
             grad /= self.copies # average the graden over # copies
-            
+            if self.kernel is not None: # TI: smooth the gradient
+                grad = F.conv2d(grad, self.kernel, padding=self.kernel.shape[-1] // 2, groups=3)
+
             with torch.no_grad(): # update the momentum 
                 momentum = self.decay * momentum + grad / grad.abs().mean(dim=(1, 2, 3), keepdim=True).clamp_min(1e-12)
                 d = (d + self.alpha * momentum.sign()).clamp(-self.eps, self.eps)
@@ -69,9 +91,8 @@ BASELINE = {
     "FGSM":          lambda m: torchattacks.FGSM(m, eps=EPS),
     "I-FGSM":        lambda m: torchattacks.BIM(m, eps=EPS, alpha=ALPHA, steps=STEPS),
     "MI-FGSM":       lambda m: torchattacks.MIFGSM(m, eps=EPS, alpha=ALPHA, steps=STEPS, decay=DECAY),
-    "DI-TI-MI-FGSM": lambda m: torchattacks.TIFGSM(m, eps=EPS, alpha=ALPHA, steps=STEPS, decay=DECAY,
-                                                   len_kernel=7, nsig=3, resize_rate=1.1, diversity_prob=0.5),
-    "BSR-MI-FGSM":   lambda m: BSRMIFGSM(m), # Had to read code base off paper since pytorch does have it 
+    "DI-TI-MI-FGSM": lambda m: TransformMIFGSM(m, di, copies=1, ti=True),  # torchattacks' DI does not resize back to 224
+    "BSR-MI-FGSM":   lambda m: TransformMIFGSM(m, bsr, copies=BSR_COPIES),  # BSR has no torchattacks version
 }
 
 def run_attack(attack,x,y,batch_size=32):

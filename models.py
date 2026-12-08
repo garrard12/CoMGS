@@ -2,6 +2,7 @@ import logging
 import os
 
 import torch
+import torch.nn.functional as F
 import torchvision
 from robustbench.utils import load_model
 
@@ -32,8 +33,11 @@ class TimmModel(torch.nn.Module):
 
         self.mean = torch.tensor(con_fig["mean"],device=DEVICE).view(1,3,1,1)
         self.std = torch.tensor(con_fig["std"],device=DEVICE).view(1,3,1,1)
+        self.size = None if dataset == "cub" else con_fig["input_size"][-1]   # ImageNet EVA runs at 448/560
 
     def forward(self,x):
+        if self.size and x.shape[-1] != self.size:
+            x = F.interpolate(x, size=self.size, mode="bicubic", align_corners=False)
         return self.model((x - self.mean) / self.std)
 
 
@@ -131,6 +135,7 @@ TARGET = {
     "eva02_s": lambda: TimmModel("eva02_small_patch14_336.mim_in22k_ft_in1k"),
     "eva02_b": lambda: TimmModel("eva02_base_patch14_448.mim_in22k_ft_in22k_in1k"),
     "eva02_l": lambda: TimmModel("eva02_large_patch14_448.mim_m38m_ft_in22k_in1k"),
+    "eva_g":   lambda: TimmModel("eva_giant_patch14_560.m30m_ft_in22k_in1k"),
     
     # Robust models 
     "Salman2020Do_R50": lambda: load_robust("Salman2020Do_R50"),

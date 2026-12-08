@@ -24,7 +24,12 @@ TARGETS = ["mobilenet_v2", "resnet50", "densenet121", "resnext50_32x4d", "regnet
 if DATASET == "cub":                                  # EVA-02 targets only exist as CUB-trained models
     TARGETS = TARGETS + ["eva02_t", "eva02_s", "eva02_b", "eva02_l"]
 
-BLACK_BOX = [t for t in TARGETS if t != SURROGATE]   
+ROBUST = ["Salman2020Do_R50", "Engstrom2019Robustness", "Wong2020Fast"]
+EVA = ["eva02_t", "eva02_s", "eva02_b", "eva02_l"] if DATASET == "cub" else ["eva02_b", "eva02_l", "eva_g"]
+if DATASET == "imagenet" and os.environ.get("COMGS_EXTRA") == "1":   # robust + EVA targets (slow)
+    TARGETS = TARGETS + ROBUST + EVA
+
+BLACK_BOX = [t for t in TARGETS if t != SURROGATE and t not in ROBUST + EVA]   # All: the 9 paper targets
 IN_PANEL = ["resnext50_32x4d", "regnet_x_400mf"] 
 
 # Models are only loaded the first time something is missing from the cache,
@@ -118,20 +123,26 @@ def member_rows(rec, tgt_name, attack, pop, entry, deltas, clean_correct, vis):
 
 def summarize(df):
     keys = ["attack", "idx", "target"]
-    d = df[df.clean_correct & df.target.isin(BLACK_BOX)]
+    d = df[df.clean_correct & (df.target != SURROGATE)]
     pa = d[d["pop"].isin(["Pa", "single"])]
 
     one = pa.loc[pa.groupby(keys).L2.idxmax()].set_index(keys).fooled
-    unseen = one[~one.index.get_level_values("target").isin(IN_PANEL)]
     any_pa = pa.groupby(keys).fooled.any()
     any_all = d.groupby(keys).fooled.any()
 
     per_target = lambda s: s.groupby(level=["attack", "target"]).mean() * 100
-    mean_bb = lambda s: per_target(s).groupby(level="attack").mean()
+    def mean_over(s, names):
+        s = s[s.index.get_level_values("target").isin(names)]
+        return per_target(s).groupby(level="attack").mean()
 
-    summary = pd.DataFrame({"one_try": mean_bb(one), "one_try_unseen": mean_bb(unseen),
-                            "any_Pa": mean_bb(any_pa), "any_Pa_Ps": mean_bb(any_all)}).round(1)
-    return summary, per_target(one).unstack().round(1)
+    unseen = [t for t in BLACK_BOX if t not in IN_PANEL]
+    summary = pd.DataFrame({"one_try": mean_over(one, BLACK_BOX), "one_try_unseen": mean_over(one, unseen),
+                            "any_Pa": mean_over(any_pa, BLACK_BOX), "any_Pa_Ps": mean_over(any_all, BLACK_BOX)})
+    for name, group in (("robust", ROBUST), ("eva", EVA)):
+        if d.target.isin(group).any():
+            summary[f"{name}_one_try"] = mean_over(one, group)
+            summary[f"{name}_any_Pa"] = mean_over(any_pa, group)
+    return summary.round(1), per_target(one).unstack().round(1)
 
 
 
